@@ -6,8 +6,6 @@ $ErrorActionPreference = 'Stop'
 $Extensions = '.jpg', '.jpeg', '.heic', '.heif', '.tif', '.tiff', '.png', '.dng'
 $Dest = Join-Path $env:LOCALAPPDATA 'PhotoGpsMaps'
 
-$ClassicClsid = '{CABBB5D5-5B43-4A6F-8AF9-0518175EE34A}'   # must match shell-ext\PhotoGpsMaps.cpp
-
 # Unregister the package first so its DLL isn't locked while we overwrite it.
 Get-AppxPackage PhotoGpsMaps | Remove-AppxPackage
 
@@ -27,28 +25,23 @@ if ($hasDll) {
 Get-ChildItem $Dest -Recurse -File | Unblock-File
 
 # --- classic menu ---
-# With the DLL: one invocation for the whole selection (ExplorerCommandHandler). Without: per-file command.
-if ($hasDll) {
-    $clsKey = "HKCU:\Software\Classes\CLSID\$ClassicClsid\InprocServer32"
-    New-Item -Path $clsKey -Force | Out-Null
-    Set-ItemProperty -Path $clsKey -Name '(default)' -Value "$Dest\bin\PhotoGpsMaps.dll"
-    Set-ItemProperty -Path $clsKey -Name 'ThreadingModel' -Value 'Apartment'
-}
+# Skipped with -Modern on Win11: the packaged verb already shows in both menus (avoids a duplicate entry).
+$useModern = $Modern -and [Environment]::OSVersion.Version.Build -ge 22000
 $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"   # absolute: no search-path planting
 # "%1" is safe: Windows file names cannot contain '"', and -File passes args literally (never evaluated).
-$cmd = "`"$psExe`" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Dest\Open-InMaps.ps1`" `"%1`""
+$cmd = "`"$psExe`" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Dest\Open-InMaps.ps1`" -Path `"%1`""
 foreach ($ext in $Extensions) {
     $key = "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\OpenInGoogleMaps"
+    Remove-Item $key -Recurse -Force -ErrorAction SilentlyContinue
+    if ($useModern) { continue }
     New-Item -Path "$key\command" -Force | Out-Null
     Set-ItemProperty -Path $key -Name '(default)' -Value 'Open in Google Maps'
     Set-ItemProperty -Path $key -Name 'Icon' -Value "$Dest\assets\icon.ico"
+    Set-ItemProperty -Path $key -Name 'MultiSelectModel' -Value 'Single'   # hidden when several files are selected
     Set-ItemProperty -Path "$key\command" -Name '(default)' -Value $cmd
-    if ($hasDll) {
-        Set-ItemProperty -Path $key -Name 'ExplorerCommandHandler' -Value $ClassicClsid
-        Set-ItemProperty -Path $key -Name 'MultiSelectModel' -Value 'Player'
-    }
 }
-Write-Host "Classic menu installed to $Dest"
+Remove-Item 'HKCU:\Software\Classes\CLSID\{CABBB5D5-5B43-4A6F-8AF9-0518175EE34A}' -Recurse -Force -ErrorAction SilentlyContinue  # dev-build leftover
+if (-not $useModern) { Write-Host "Classic menu installed to $Dest" }
 
 # --- modern menu (opt-in) ---
 if (-not $Modern) {

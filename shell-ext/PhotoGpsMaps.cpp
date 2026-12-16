@@ -8,8 +8,6 @@
 
 // {A5210663-3E19-46B0-BA97-58EC06A0329A} — packaged (Win11 modern menu); must match AppxManifest.xml
 static const CLSID CLSID_OpenInMaps = {0xa5210663, 0x3e19, 0x46b0, {0xba, 0x97, 0x58, 0xec, 0x06, 0xa0, 0x32, 0x9a}};
-// {CABBB5D5-5B43-4A6F-8AF9-0518175EE34A} — unpackaged HKCU registration (classic menu ExplorerCommandHandler); must match install.ps1
-static const CLSID CLSID_OpenInMapsClassic = {0xcabbb5d5, 0x5b43, 0x4a6f, {0x8a, 0xf9, 0x05, 0x18, 0x17, 0x5e, 0xe3, 0x4a}};
 
 static HMODULE g_module;
 static LONG g_refs;
@@ -55,45 +53,28 @@ public:
     IFACEMETHODIMP GetState(IShellItemArray* items, BOOL, EXPCMDSTATE* state) override {
         DWORD count = 0;
         if (items) items->GetCount(&count);
-        *state = count > 0 ? ECS_ENABLED : ECS_HIDDEN;
+        *state = count == 1 ? ECS_ENABLED : ECS_HIDDEN;  // one photo at a time
         return S_OK;
     }
 
-    // All selected paths go to a UTF-16 list file (avoids the 32K command-line limit); the script deletes it.
     IFACEMETHODIMP Invoke(IShellItemArray* items, IBindCtx*) override {
         if (!items) return E_INVALIDARG;
-        DWORD count = 0;
-        items->GetCount(&count);
-        std::wstring list = L"\xFEFF";
-        for (DWORD i = 0; i < count; ++i) {
-            IShellItem* item = nullptr;
-            if (FAILED(items->GetItemAt(i, &item))) continue;
-            PWSTR path = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                list += path;
-                list += L"\r\n";
-                CoTaskMemFree(path);
-            }
-            item->Release();
-        }
+        IShellItem* item = nullptr;
+        HRESULT hr = items->GetItemAt(0, &item);
+        if (FAILED(hr)) return hr;
+        PWSTR path = nullptr;
+        hr = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+        item->Release();
+        if (FAILED(hr)) return hr;
 
-        wchar_t tmpDir[MAX_PATH], listPath[MAX_PATH];
-        GetTempPathW(MAX_PATH, tmpDir);
-        if (!GetTempFileNameW(tmpDir, L"pgm", 0, listPath)) return HRESULT_FROM_WIN32(GetLastError());
-        HANDLE f = CreateFileW(listPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-        if (f == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
-        DWORD written = 0;
-        BOOL ok = WriteFile(f, list.data(), static_cast<DWORD>(list.size() * sizeof(wchar_t)), &written, nullptr);
-        CloseHandle(f);
-        if (!ok) return HRESULT_FROM_WIN32(GetLastError());
-
-        // Absolute powershell path (no search-path / current-dir planting). Paths never reach the command line:
-        // only our script path and the temp list path (neither can contain '"' on Windows).
+        // Absolute powershell path (no search-path / current-dir planting). The file path is safely quoted:
+        // Windows file names cannot contain '"', and -File passes arguments literally (never evaluated).
         wchar_t sysDir[MAX_PATH];
         GetSystemDirectoryW(sysDir, MAX_PATH);
         std::wstring exe = std::wstring(sysDir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
         std::wstring cmd = L"\"" + exe + L"\" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
-                           RepoPath(L"Open-InMaps.ps1") + L"\" -ListFile \"" + listPath + L"\"";
+                           RepoPath(L"Open-InMaps.ps1") + L"\" -Path \"" + path + L"\"";
+        CoTaskMemFree(path);
 
         STARTUPINFOW si{sizeof(si)};
         si.dwFlags = STARTF_USESHOWWINDOW;
@@ -144,7 +125,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
 }
 
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
-    if (clsid != CLSID_OpenInMaps && clsid != CLSID_OpenInMapsClassic) {
+    if (clsid != CLSID_OpenInMaps) {
         *ppv = nullptr;
         return CLASS_E_CLASSNOTAVAILABLE;
     }
